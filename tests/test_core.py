@@ -7,6 +7,8 @@ import logging
 import typing as t
 
 import pytest
+import requests
+from singer_sdk.exceptions import FatalAPIError, RetriableAPIError
 
 try:
     from singer_sdk.testing import get_target_test_class
@@ -387,3 +389,28 @@ def test_skipped_records_count_as_existing_not_failed(tmp_path, monkeypatch):
     # The SDK counts an existing record as a success too, so existing is a subset of success.
     assert summary["success"] == 2
     assert all("is_duplicate" not in state for state in sink.latest_state["bookmarks"]["form_submissions"])
+
+
+@pytest.mark.parametrize(
+    "status, error",
+    [(401, FatalAPIError), (429, RetriableAPIError), (500, RetriableAPIError)],
+)
+def test_http_errors_omit_payloads(status, error, caplog):
+    sink = _sink_with_stream("contacts")
+    sink._config = {}
+    sink.logger = logging.getLogger(__name__)
+    response = requests.Response()
+    response.status_code = status
+    response.request = requests.Request(
+        "POST", "https://example.org/records?key=secret", data=b"customer" * 655360
+    ).prepare()
+    response._content = b"private" * 100000
+
+    with pytest.raises(error) as caught:
+        sink.validate_response(response)
+
+    output = caplog.text + str(caught.value)
+    assert len(output) < 512
+    assert str(status) in output
+    assert "contacts" in output
+    assert not any(value in output for value in ("customer", "private", "secret"))
