@@ -140,7 +140,7 @@ Every record passes through `sanitize_record_utf8` before send: `ftfy` repairs m
 
 ### Error handling / retries
 
-`validate_response` raises `RetriableAPIError` for 429 and 5xx (up to two attempts) and `FatalAPIError` for other 4xx responses. Errors include the status and stream name. They omit request and response bodies.
+`validate_response` raises `RetriableAPIError` for 429 and 5xx (up to two attempts) and `FatalAPIError` for 4xx responses other than 401 and 429. On 401 the target signs in again and retries the same request once. Failed login or a second 401 stops the export. Errors include the status and stream name. They omit request and response bodies.
 
 ## Running locally
 
@@ -189,7 +189,7 @@ Covers batch draining, sequential drain, and the UTF-8 sanitization matrix (moji
 | Records silently not written | Missing `lookupKey` (skip is logged: "Skipping N record(s) without lookupKey"). Count the warnings. |
 | externalId missing in HotGlue UI | State must carry `externalId` (mapped from `sourceRecordId`), not `crmAssociationId` — check `handle_batch_response`. |
 | Partial batch failures | Per-record `error` in `data.results`; correlate by `lookupKey`. |
-| 4xx/5xx from the API | Check the stream and HTTP status. The target retries 429 and 5xx once. Other 4xx errors fail the request immediately. |
+| 4xx/5xx from the API | Check the stream and HTTP status. The target retries 429 and 5xx once. For 401, check the access key and organisation if signing in again fails. Other 4xx errors fail the request immediately. |
 | Weird characters / encode errors | Look for the sanitizer warnings (repaired vs dropped field paths, with `sourceRecordId`). |
 | Order-sensitive failures | Try `enforce_order: true` (parallelism 1) to rule out interleaving. |
 

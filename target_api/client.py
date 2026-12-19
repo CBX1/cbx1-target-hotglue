@@ -136,7 +136,6 @@ class ApiSink(HotglueBaseSink):
                 continue
             custom_headers[name] = value
 
-        custom_headers["Authorization"] = f"Bearer {self.authenticator.access_token}"
         custom_headers["x-organisation-id"] = self.config.get(ORG_ID_KEY)
         return custom_headers
 
@@ -161,15 +160,9 @@ class ApiSink(HotglueBaseSink):
                 raise RetriableAPIError(error)
             raise FatalAPIError(error)
 
-    @backoff.on_exception(
-        backoff.expo,
-        (RetriableAPIError, requests.exceptions.ReadTimeout),
-        max_tries=2,
-        factor=2,
-    )
     def _request(
         self, http_method, endpoint, params={}, request_data=None, headers={}, verify=True
-    ) -> requests.PreparedRequest:
+    ) -> requests.Response:
         url = self.url(endpoint)
         headers.update(self.default_headers)
         headers.update({"Content-Type": "application/json"})
@@ -181,6 +174,23 @@ class ApiSink(HotglueBaseSink):
             else None
         )
 
+        response = self._send(http_method, url, params, headers, data, verify)
+        if response.status_code == 401:
+            self.authenticator.invalidate()
+            headers.update(self.default_headers)
+            response = self._send(http_method, url, params, headers, data, verify)
+            if response.status_code == 401:
+                # Both sinks catch Exception and continue with the next record.
+                raise SystemExit("HTTP 401 after reauthentication. Stopping export.")
+        return response
+
+    @backoff.on_exception(
+        backoff.expo,
+        (RetriableAPIError, requests.exceptions.ReadTimeout),
+        max_tries=2,
+        factor=2,
+    )
+    def _send(self, http_method, url, params, headers, data, verify):
         response = requests.request(
             method=http_method,
             url=url,
@@ -190,5 +200,6 @@ class ApiSink(HotglueBaseSink):
             verify=verify,
             timeout=30
         )
-        self.validate_response(response)
+        if response.status_code != 401:
+            self.validate_response(response)
         return response

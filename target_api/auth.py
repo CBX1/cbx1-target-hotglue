@@ -4,7 +4,6 @@ import os
 from datetime import datetime
 from typing import Any, Dict
 
-import backoff
 from target_hotglue.auth import Authenticator
 import requests
 
@@ -15,7 +14,6 @@ class Cbx1Authenticator(Authenticator):
     """API Authenticator for JWT flows."""
 
     def __init__(self, target, state) -> None:
-        self.access_token = None
         self._config: Dict[str, Any] = target._config
         self.logger: logging.Logger = target.logger
         self._auth_endpoint = os.getenv("BASE_URL") + "api/g/v1/auth/tokens"
@@ -50,23 +48,24 @@ class Cbx1Authenticator(Authenticator):
         result = {"Authorization": f"Bearer {self._config.get(ACCESS_TOKEN)}"}
         return result
 
-    @backoff.on_exception(backoff.expo, Exception, max_tries=1)
+    def invalidate(self) -> None:
+        self._config.pop(ACCESS_TOKEN, None)
+
     def update_access_token(self) -> None:
-        token_response = {}
         try:
             token_response = requests.get(
-                self._auth_endpoint, params=self.oauth_request_body
+                self._auth_endpoint, params=self.oauth_request_body, timeout=30
             )
             token_response.raise_for_status()
-            self.logger.info("OAuth authorization attempt was successful.")
-        except Exception as ex:
-            self.state.update({"auth_error_response": token_response})
-            raise RuntimeError(
-                f"Failed OAuth login, response was '{token_response}'. {ex}"
-            )
+            token_json = token_response.json()["data"]
+            token = token_json["sessionToken"]
+            expires_in = round(datetime.utcnow().timestamp()) + token_json["maxAge"]
+            if not token:
+                raise ValueError("Missing session token")
+        except (requests.RequestException, KeyError, TypeError, ValueError):
+            # Request errors can include the access key in the URL.
+            raise SystemExit("Failed OAuth login. Stopping export.") from None
 
-        token_json = token_response.json().get("data", {})
-        self.access_token = token_json.get("sessionToken")
-        self._config[ACCESS_TOKEN] = token_json["sessionToken"]
-        now = round(datetime.utcnow().timestamp())
-        self._config["expires_in"] = now + token_json["maxAge"]
+        self._config[ACCESS_TOKEN] = token
+        self._config["expires_in"] = expires_in
+        self.logger.info("OAuth authorization attempt was successful.")
