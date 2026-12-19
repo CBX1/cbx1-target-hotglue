@@ -81,3 +81,27 @@ def test_forbidden_does_not_trigger_login_retry(export):
     sink.process_batch({"records": [{"lookupKey": "a"}]})
     assert len(sent) == login.call_count == 1
     assert sink.latest_state["summary"]["contacts"]["fail"] == 1
+
+
+@pytest.mark.parametrize(
+    "failure, expected",
+    [
+        (response(401), "HTTP 401"),
+        (response(503), "HTTP 503"),
+        (requests.Timeout("timeout at https://cbx1.test/?code=secret-key"), "Timeout"),
+        (response(200, sessionToken="", maxAge=3600), "invalid token response"),
+        (response(200, maxAge=3600), "invalid token response"),
+    ],
+)
+def test_login_error_reports_safe_reason_only(export, failure, expected, caplog):
+    sink, login, sent, _ = export
+    if isinstance(failure, requests.Response):
+        failure.url = "https://cbx1.test/api/g/v1/auth/tokens?code=secret-key"
+    login.side_effect = [failure]
+    with pytest.raises(SystemExit) as error:
+        sink.process_batch({"records": [{"lookupKey": "a"}]})
+    assert expected in str(error.value)
+    assert "secret-key" not in str(error.value) + caplog.text
+    assert error.value.__cause__ is None
+    assert error.value.__suppress_context__
+    assert not sent

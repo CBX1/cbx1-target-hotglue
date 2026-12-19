@@ -62,9 +62,14 @@ class Cbx1Authenticator(Authenticator):
             expires_in = round(datetime.utcnow().timestamp()) + token_json["maxAge"]
             if not token:
                 raise ValueError("Missing session token")
-        except (requests.RequestException, KeyError, TypeError, ValueError):
+        except requests.RequestException as exc:
             # Request errors can include the access key in the URL.
-            raise SystemExit("Failed OAuth login. Stopping export.") from None
+            reason = type(exc).__name__
+            if isinstance(exc, requests.HTTPError) and exc.response is not None:
+                reason = f"HTTP {exc.response.status_code}"
+            raise SystemExit(f"Failed OAuth login ({reason}). Stopping export.") from None
+        except (KeyError, TypeError, ValueError):
+            raise SystemExit("Failed OAuth login (invalid token response). Stopping export.") from None
 
         self._config[ACCESS_TOKEN] = token
         self._config["expires_in"] = expires_in
