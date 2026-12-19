@@ -152,54 +152,14 @@ class ApiSink(HotglueBaseSink):
 
         return is_full_in_length or is_full_in_bytes
 
-    def response_error_message(self, response: requests.Response) -> str:
-        try:
-            response_text = f" with response body: '{response.text}'"
-        except:
-            response_text = None
-
-        request_url = response.request.url
-        if self._config.get("api_key"):
-            request_url = request_url.replace(self._config.get("api_key"), "__MASKED__")
-        
-        return f"Status code: {response.status_code} with {response.reason} for path: {request_url} {response_text}"
-    
-    def curlify_on_error(self, response):
-        command = "curl -X {method} -H {headers} -d '{data}' '{uri}'"
-        method = response.request.method
-        uri = response.request.url
-        data = response.request.body
-
-        if self._config.get("api_key_url"):
-            uri = uri.replace(self._config.get("api_key"), "__MASKED__")
-
-        headers = []
-        api_key_headers = ["authorization", "x-organisation-id"]
-
-        for k, v in response.request.headers.items():
-            # Mask the Authorization header
-            if k.lower() in api_key_headers:
-                v = "__MASKED__"
-            headers.append('"{0}: {1}"'.format(k, v))
-
-        headers = " -H ".join(headers)
-        return command.format(method=method, headers=headers, data=data, uri=uri)
-
     def validate_response(self, response: requests.Response) -> None:
         """Validate HTTP response."""
-        if response.status_code in [429] or 500 <= response.status_code < 600:
-            msg = self.response_error_message(response)
-            curl = self.curlify_on_error(response)
-            self.logger.warning(f"cURL: {curl}")
-            error = {"status_code": response.status_code, "body": msg}
-            raise RetriableAPIError(error)
-        elif 400 <= response.status_code < 500:
-            msg = self.response_error_message(response)
-            curl = self.curlify_on_error(response)
-            self.logger.warning(f"cURL: {curl}")
-            error = {"status_code": response.status_code, "body": msg}
+        status = response.status_code
+        if 400 <= status < 600:
+            error = {"status_code": status, "body": f"HTTP {status} for stream {self.stream_name[:100]}"}
+            if status == 429 or status >= 500:
+                raise RetriableAPIError(error)
             raise FatalAPIError(error)
-
 
     @backoff.on_exception(
         backoff.expo,
