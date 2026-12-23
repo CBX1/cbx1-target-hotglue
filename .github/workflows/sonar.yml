@@ -12,8 +12,7 @@ concurrency:
 jobs:
   sonar:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    # Self-hosted runner is required to reach sonarqube.internal.cbx1.app.
-    runs-on: [self-hosted, cbx1-gcp-runner]
+    runs-on: ubuntu-latest
     name: Pytest coverage + SonarQube quality gate
     steps:
       - name: Checkout
@@ -47,11 +46,13 @@ jobs:
       # qualitygate.wait makes this step fail when the gate fails (Sonar way:
       # new-code coverage < 80%); without it the scan only uploads results.
       - name: SonarQube scan + quality gate
-        uses: sonarsource/sonarqube-scan-action@master
+        # Fork and Dependabot PRs get no repository secrets, so they run the tests only.
+        if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        uses: sonarsource/sonarqube-scan-action@e805d875275f728fac1885b413934be6d7c63f65 # v8.4.1
         with:
+          # Only a PR waits for the gate: on main it also counts older code, and failing there blocks nothing.
           args: >
-            -Dsonar.qualitygate.wait=true
-            -Dsonar.qualitygate.timeout=300
+            ${{ github.event_name == 'pull_request' && format('-Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=300 -Dsonar.pullrequest.key={0} -Dsonar.pullrequest.branch={1} -Dsonar.pullrequest.base={2}', github.event.pull_request.number, github.head_ref, github.base_ref) || '' }}
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
