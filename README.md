@@ -37,7 +37,7 @@ cat input.singer | poetry run target-cbx1 --config config.json
 |---|---|
 | `target_api/target.py` | `TargetApi` — CLI entry point, sink selection, sequential drain + state assembly |
 | `target_api/sinks.py` | `RecordSink` (single) / `BatchSink` (default) + UTF-8 sanitization (`ftfy`) |
-| `target_api/client.py` | `ApiSink` — endpoint construction, auth headers, retry/validation, cURL-on-error |
+| `target_api/client.py` | `ApiSink` — endpoint construction, auth headers, retry/validation, HTTP error reporting |
 | `target_api/auth.py` | `Cbx1Authenticator` — access-key → JWT session token against CBX1 IDM |
 | `target_api/constants.py` | Config key names |
 | `tests/test_core.py` | pytest: batch draining, sequential drain, UTF-8/mojibake/lone-surrogate sanitization |
@@ -140,7 +140,7 @@ Every record passes through `sanitize_record_utf8` before send: `ftfy` repairs m
 
 ### Error handling / retries
 
-`validate_response`: 429 and 5xx → `RetriableAPIError` (backoff, max 2 tries); 4xx → `FatalAPIError`. Both log a **replayable cURL command** with `Authorization`/`x-organisation-id` masked — grab it from the logs to reproduce a failure by hand.
+`validate_response` raises `RetriableAPIError` for 429 and 5xx (up to two attempts) and `FatalAPIError` for 4xx responses other than 401 and 429. On 401 the target signs in again and retries the same request once. Failed login or a second 401 stops the export. Errors include the status and stream name. They omit request and response bodies.
 
 ## Running locally
 
@@ -167,7 +167,7 @@ The target prints its final STATE (per-record success/failure map) to stdout —
 1. **stderr logs**: `Making bulk request: <stream> with N records`, then `Batch complete: X/Y succeeded`.
 2. **Skipped records**: count `Skipping … without lookupKey` warnings — the most common "records silently missing" cause.
 3. **stdout state**: in batch mode (the default), per-record `{success, id, externalId, lookupKey, error?}` — `externalId` is what the HotGlue UI displays; `id` is the CBX1 entity UUID. In single-record mode (`process_as_batch: false`), the state carries only `{externalId, lookupKey}` (success/id are handled separately by the SDK).
-4. **On HTTP errors** the logs contain a **masked replayable cURL** — rerun it by hand against QA to isolate target-vs-backend.
+4. **On HTTP errors**, use the status and stream name to reproduce the failure with sample records in QA.
 
 ## Tests
 
@@ -189,7 +189,7 @@ Covers batch draining, sequential drain, and the UTF-8 sanitization matrix (moji
 | Records silently not written | Missing `lookupKey` (skip is logged: "Skipping N record(s) without lookupKey"). Count the warnings. |
 | externalId missing in HotGlue UI | State must carry `externalId` (mapped from `sourceRecordId`), not `crmAssociationId` — check `handle_batch_response`. |
 | Partial batch failures | Per-record `error` in `data.results`; correlate by `lookupKey`. |
-| 4xx/5xx from the API | Logs include a masked, replayable cURL — rerun it by hand against QA. 5xx retries twice; 4xx is fatal. |
+| 4xx/5xx from the API | Check the stream and HTTP status. The target retries 429 and 5xx once. For 401, check the access key and organisation if signing in again fails. Other 4xx errors fail the request immediately. |
 | Weird characters / encode errors | Look for the sanitizer warnings (repaired vs dropped field paths, with `sourceRecordId`). |
 | Order-sensitive failures | Try `enforce_order: true` (parallelism 1) to rule out interleaving. |
 
